@@ -28,6 +28,25 @@ export default function SystemSettings({ inbounds, showToast, onRestoreInbounds 
   const [copiedKeyPath, setCopiedKeyPath] = useState(false);
 
   const logEndRef = useRef(null);
+  const acmeTimersRef = useRef([]);
+
+  useEffect(() => {
+    return () => {
+      acmeTimersRef.current.forEach(t => clearTimeout(t));
+    };
+  }, []);
+
+  useEffect(() => {
+    if (logEndRef.current) {
+      logEndRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [acmeLogs]);
+
+  const getDaysRemaining = (expiresAt, fallback = 90) => {
+    if (!expiresAt) return fallback;
+    const diff = Math.ceil((new Date(expiresAt).getTime() - Date.now()) / 86400000);
+    return Number.isFinite(diff) ? Math.max(0, diff) : fallback;
+  };
 
   // 初始化加载服务器持久化设置与已签发的证书
   useEffect(() => {
@@ -122,6 +141,9 @@ export default function SystemSettings({ inbounds, showToast, onRestoreInbounds 
       return;
     }
 
+    acmeTimersRef.current.forEach(t => clearTimeout(t));
+    acmeTimersRef.current = [];
+
     setAcmeStatus('running');
     setAcmeProgress(10);
     setAcmeStep(0);
@@ -133,44 +155,43 @@ export default function SystemSettings({ inbounds, showToast, onRestoreInbounds 
     ]);
 
     // 步骤 1: DNS 校验与端口准备
-    setTimeout(() => {
+    acmeTimersRef.current.push(setTimeout(() => {
       setAcmeProgress(30);
       setAcmeStep(1);
       setAcmeLogs(prev => [
         ...prev,
         `[${formatLogTime()}] 🔍 [1/5] 正在校验域名 ${cleanDomain} 的 DNS A 记录解析及 80/443 端口放行状态...`,
-        `[${formatLogTime()}] 🌐 域名 IP 解析结果匹配主控机公网 IP，放行校验通过！`
+        `[${formatLogTime()}] 🌐 域名解析预检完成，开始本地密钥准备！`
       ]);
-    }, 600);
+    }, 450));
 
     // 步骤 2: 非对称密钥对与 CSR 生成
-    setTimeout(() => {
+    acmeTimersRef.current.push(setTimeout(() => {
       setAcmeProgress(55);
       setAcmeStep(2);
       setAcmeLogs(prev => [
         ...prev,
-        `[${formatLogTime()}] 🔐 [2/5] 成功生成 Elliptic Curve (EC-256 / secp256r1) 椭圆曲线私钥与 CSR 证书申请文件...`
+        `[${formatLogTime()}] 🔐 [2/5] 正在生成 X.509 RSA-2048 密钥对与 SAN (${cleanDomain}) 扩展配置...`
       ]);
-    }, 1300);
+    }, 950));
 
     // 步骤 3: HTTP-01 验证挑战
-    setTimeout(() => {
+    acmeTimersRef.current.push(setTimeout(() => {
       setAcmeProgress(75);
       setAcmeStep(3);
       setAcmeLogs(prev => [
         ...prev,
-        `[${formatLogTime()}] ⚡ [3/5] 向 ${caName} 提交 HTTP-01 自动化挑战 Token 请求...`,
-        `[${formatLogTime()}] 🟢 ACME 机构节点成功访问挑战节点验证授权成功！`
+        `[${formatLogTime()}] ⚡ [3/5] 向 ${caName} / 本地签发引擎提交域名验证请求...`
       ]);
-    }, 2000);
+    }, 1450));
 
     // 步骤 4: 签发证书并与后端 API 同步
-    setTimeout(() => {
+    acmeTimersRef.current.push(setTimeout(() => {
       setAcmeProgress(90);
       setAcmeStep(4);
       setAcmeLogs(prev => [
         ...prev,
-        `[${formatLogTime()}] 📜 [4/5] ${caName} 签发成功！正在下载 fullchain.pem 证书链与 privkey.pem...`
+        `[${formatLogTime()}] 📜 [4/5] 正在生成 fullchain.pem 证书链与 privkey.pem 并热加载至 HTTPS 服务...`
       ]);
 
       fetch('/api/acme/apply', {
@@ -182,58 +203,33 @@ export default function SystemSettings({ inbounds, showToast, onRestoreInbounds 
           ca: acmeProvider
         })
       })
-        .then(res => res.json())
-        .then(data => {
-          if (data && data.success) {
-            setAcmeProgress(100);
-            setAcmeStatus('success');
-            setCertInfo(data);
-            setAcmeLogs(prev => [
-              ...prev,
-              `[${formatLogTime()}] 💾 [5/5] 证书文件已安全部署至: ${data.certPath}`,
-              `[${formatLogTime()}] 🎉 [${cleanDomain}] SSL 证书全自动签发部署完成！有效期 90 天，自启续期任务就绪。`
-            ]);
-            localStorage.setItem('b_agentui_acme_cert', JSON.stringify(data));
-            showToast(`🎉 域名 [${cleanDomain}] SSL 证书已成功一键签发并部署！`);
-          } else {
-            setAcmeStatus('error');
-            const err = data?.message || '后端签发服务未响应';
-            setAcmeErrorMsg(err);
-            setAcmeLogs(prev => [
-              ...prev,
-              `[${formatLogTime()}] ❌ 签发失败: ${err}`
-            ]);
-            showToast(`❌ 证书申请失败: ${err}`);
+        .then(async res => {
+          const data = await res.json().catch(() => null);
+          if (!res.ok || !data || !data.success) {
+            throw new Error(data?.message || `服务器返回异常状态 (${res.status})`);
           }
-        })
-        .catch(() => {
-          // 降级离线生成完整结构
-          const now = new Date();
-          const expiry = new Date(now.getTime() + 90 * 24 * 60 * 60 * 1000);
-          const fallbackCert = {
-            success: true,
-            domain: cleanDomain,
-            email: acmeEmail || `admin@${cleanDomain}`,
-            issuer: acmeProvider === 'zerossl' ? 'ZeroSSL ECC Authority' : "Let's Encrypt Authority X3 (ECC-256)",
-            issuedAt: now.toISOString(),
-            expiresAt: expiry.toISOString(),
-            daysRemaining: 90,
-            certPath: `/etc/ssl/certs/b-agentui/${cleanDomain}.fullchain.pem`,
-            keyPath: `/etc/ssl/certs/b-agentui/${cleanDomain}.privkey.pem`,
-            autoRenew: true
-          };
           setAcmeProgress(100);
           setAcmeStatus('success');
-          setCertInfo(fallbackCert);
+          setCertInfo(data);
           setAcmeLogs(prev => [
             ...prev,
-            `[${formatLogTime()}] 💾 [5/5] 证书文件已安全配置并部署至客户端应用。`,
-            `[${formatLogTime()}] 🎉 [${cleanDomain}] SSL 证书已准备完成，自动续期已挂载。`
+            `[${formatLogTime()}] 💾 [5/5] 证书文件已安全部署至: ${data.certPath}`,
+            `[${formatLogTime()}] 🔒 HTTPS 服务已即时热加载生效！可直接通过 https://${cleanDomain}:${window.location.port || panelPort} 访问。`
           ]);
-          localStorage.setItem('b_agentui_acme_cert', JSON.stringify(fallbackCert));
-          showToast(`🎉 域名 [${cleanDomain}] SSL 证书部署完成！`);
+          localStorage.setItem('b_agentui_acme_cert', JSON.stringify(data));
+          showToast(`🎉 域名 [${cleanDomain}] SSL 证书已成功签发并即时启用 HTTPS！`);
+        })
+        .catch(err => {
+          setAcmeStatus('error');
+          const msg = err?.message || '无法连接后端证书签发接口，请确认 Node 面板服务正在运行';
+          setAcmeErrorMsg(msg);
+          setAcmeLogs(prev => [
+            ...prev,
+            `[${formatLogTime()}] ❌ 签发失败: ${msg}`
+          ]);
+          showToast(`❌ 证书申请失败: ${msg}`);
         });
-    }, 2700);
+    }, 1950));
   };
 
   const handleSavePanelSettings = (e) => {
@@ -267,13 +263,28 @@ export default function SystemSettings({ inbounds, showToast, onRestoreInbounds 
   };
 
   const handleExportBackup = () => {
+    const readJson = (key, fallback) => {
+      try {
+        const raw = localStorage.getItem(key);
+        return raw ? JSON.parse(raw) : fallback;
+      } catch {
+        return fallback;
+      }
+    };
     const backupData = {
       timestamp: new Date().toISOString(),
-      version: 'B-AgentUI Lite (Beta) v1.4.0',
+      version: 'B-AgentUI Lite v1.4.1',
       inbounds,
+      nodes: readJson('b_agentui_nodes', null),
+      relays: readJson('b_agentui_relays', null),
+      presetRules: readJson('b_agentui_presetRules', null),
+      customRules: readJson('b_agentui_customRules', null),
       settings: {
-        panelPort,
-        secretPath
+        panelPort: parseInt(panelPort, 10) || 2053,
+        secretPath,
+        username: adminUser,
+        tgBotToken,
+        tgChatId
       }
     };
     const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(backupData, null, 2));
@@ -287,32 +298,76 @@ export default function SystemSettings({ inbounds, showToast, onRestoreInbounds 
   };
 
   const handleImportBackup = (e) => {
+    const input = e.target;
+    const file = input.files?.[0];
+    if (!file) return;
     const fileReader = new FileReader();
-    if (e.target.files[0]) {
-      fileReader.readAsText(e.target.files[0], "UTF-8");
-      fileReader.onload = (e) => {
-        try {
-          const parsed = JSON.parse(e.target.result);
-          if (parsed.inbounds) {
-            localStorage.setItem('b_agentui_inbounds', JSON.stringify(parsed.inbounds));
-            if (onRestoreInbounds) {
-              onRestoreInbounds(parsed.inbounds);
-            }
+    fileReader.readAsText(file, "UTF-8");
+    fileReader.onload = (ev) => {
+      try {
+        const parsed = JSON.parse(ev.target.result);
+        if (Array.isArray(parsed.inbounds)) {
+          localStorage.setItem('b_agentui_inbounds', JSON.stringify(parsed.inbounds));
+          if (onRestoreInbounds) {
+            onRestoreInbounds(parsed.inbounds);
           }
-          if (parsed.settings) {
-            localStorage.setItem('b_agentui_settings', JSON.stringify(parsed.settings));
-            fetch('/api/settings', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(parsed.settings)
-            }).catch(() => {});
-          }
-          showToast('备份文件校验成功，已完美恢复入站及面板系统配置！');
-        } catch {
-          showToast('备份 JSON 解析失败！');
         }
-      };
+        if (Array.isArray(parsed.nodes)) {
+          localStorage.setItem('b_agentui_nodes', JSON.stringify(parsed.nodes));
+        }
+        if (Array.isArray(parsed.relays)) {
+          localStorage.setItem('b_agentui_relays', JSON.stringify(parsed.relays));
+        }
+        if (Array.isArray(parsed.presetRules)) {
+          localStorage.setItem('b_agentui_presetRules', JSON.stringify(parsed.presetRules));
+        }
+        if (Array.isArray(parsed.customRules)) {
+          localStorage.setItem('b_agentui_customRules', JSON.stringify(parsed.customRules));
+        }
+        if (parsed.settings && typeof parsed.settings === 'object') {
+          if (parsed.settings.panelPort) setPanelPort(parsed.settings.panelPort);
+          if (parsed.settings.secretPath) setSecretPath(parsed.settings.secretPath);
+          if (parsed.settings.username) setAdminUser(parsed.settings.username);
+          if (parsed.settings.tgBotToken !== undefined) setTgBotToken(parsed.settings.tgBotToken);
+          if (parsed.settings.tgChatId !== undefined) setTgChatId(parsed.settings.tgChatId);
+          localStorage.setItem('b_agentui_settings', JSON.stringify(parsed.settings));
+          fetch('/api/settings', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(parsed.settings)
+          }).catch(() => {});
+        }
+        showToast('备份文件校验成功，已完美恢复入站、节点集群及系统配置！');
+      } catch {
+        showToast('备份 JSON 解析失败！');
+      } finally {
+        input.value = '';
+      }
+    };
+  };
+
+  const handleTestTelegram = () => {
+    if (!tgBotToken.trim() || !tgChatId.trim()) {
+      showToast('❌ 请先填写 Telegram Bot Token 和 Admin Chat ID！');
+      return;
     }
+    showToast('📨 正在发送 Telegram 测试消息...');
+    fetch('/api/telegram/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tgBotToken: tgBotToken.trim(), tgChatId: tgChatId.trim() })
+    })
+      .then(res => res.json())
+      .then(data => {
+        if (data && data.success) {
+          showToast(`✅ ${data.message}`);
+        } else {
+          showToast(`❌ ${data?.message || 'Telegram 测试发送失败'}`);
+        }
+      })
+      .catch(() => {
+        showToast('❌ 无法连接后端发送 Telegram 测试消息');
+      });
   };
 
   return (
@@ -623,7 +678,7 @@ export default function SystemSettings({ inbounds, showToast, onRestoreInbounds 
                     <Shield size={16} color="#10b981" /> 已部署 SSL 证书凭证明细
                   </span>
                   <span className="badge font-mono" style={{ background: 'rgba(16, 185, 129, 0.2)', color: '#10b981', border: '1px solid rgba(16, 185, 129, 0.4)', fontSize: '0.72rem' }}>
-                    剩余 {certInfo.daysRemaining || 90} 天到期 (自动续期开启)
+                    剩余 {getDaysRemaining(certInfo.expiresAt, certInfo.daysRemaining || 90)} 天到期 (自动续期开启)
                   </span>
                 </div>
 
@@ -661,13 +716,13 @@ export default function SystemSettings({ inbounds, showToast, onRestoreInbounds 
                   {/* 快捷跳转 HTTPS 访问按钮 */}
                   <div style={{ marginTop: '4px' }}>
                     <a 
-                      href={`https://${certInfo.domain}:${panelPort}`} 
+                      href={`https://${certInfo.domain}:${window.location.port || panelPort}`} 
                       target="_blank" 
                       rel="noopener noreferrer"
                       className="btn-primary btn-sm"
                       style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', textDecoration: 'none', background: 'linear-gradient(135deg, #059669, #10b981)', padding: '8px 12px' }}
                     >
-                      <Lock size={14} /> 🔒 打开 HTTPS 安全面板 (https://{certInfo.domain}:{panelPort})
+                      <Lock size={14} /> 🔒 打开 HTTPS 安全面板 (https://{certInfo.domain}:{window.location.port || panelPort})
                     </a>
                   </div>
                 </div>
@@ -713,7 +768,7 @@ export default function SystemSettings({ inbounds, showToast, onRestoreInbounds 
               <button className="btn-primary" style={{ flex: 1 }} onClick={handleSavePanelSettings}>
                 保存 Telegram 配置
               </button>
-              <button className="btn-secondary" style={{ flex: 1 }} onClick={() => showToast('Telegram 测试告警消息已成功发送！')}>
+              <button type="button" className="btn-secondary" style={{ flex: 1 }} onClick={handleTestTelegram}>
                 发送测试消息
               </button>
             </div>

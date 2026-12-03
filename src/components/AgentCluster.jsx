@@ -187,7 +187,7 @@ export default function AgentCluster({ inbounds = [], showToast, onOpenQRModal, 
     disk: 18.2,
     latency: 1,
     activeInbounds: 0,
-    version: 'v1.4.0-beta',
+    version: 'v1.4.1',
     secretKey: 'master_secret_' + Math.random().toString(36).slice(2, 10),
     totalUp: 0,
     totalDown: 0,
@@ -304,7 +304,9 @@ export default function AgentCluster({ inbounds = [], showToast, onOpenQRModal, 
     password: '',
     path: '/ws-path',
     method: '2022-blake3-aes-128-gcm',
-    flow: 'none'
+    flow: 'none',
+    fingerprint: 'chrome',
+    clientUuid: ''
   });
 
   const [selectedSyncTemplateId, setSelectedSyncTemplateId] = useState('');
@@ -339,7 +341,9 @@ export default function AgentCluster({ inbounds = [], showToast, onOpenQRModal, 
       password: newPassword,
       publicKey: tpl.security === 'reality' ? publicKey : '',
       privateKey: tpl.security === 'reality' ? privateKey : '',
-      shortId: tpl.security === 'reality' ? generateShortId() : ''
+      shortId: tpl.security === 'reality' ? generateShortId() : '',
+      fingerprint: tpl.fingerprint || 'chrome',
+      clientUuid: generateUUID()
     }));
 
     if (notify) {
@@ -356,7 +360,7 @@ export default function AgentCluster({ inbounds = [], showToast, onOpenQRModal, 
 
   // 实时同步节点状态与实际流量
   useEffect(() => {
-    const timer = setInterval(() => {
+    const fetchStats = () => {
       fetch('/api/stats')
         .then(res => res.json())
         .then(data => {
@@ -368,7 +372,8 @@ export default function AgentCluster({ inbounds = [], showToast, onOpenQRModal, 
                   upSpeed: (data.upSpeedMB || 0) * 1048576,
                   downSpeed: (data.downSpeedMB || 0) * 1048576,
                   cpu: data.cpu !== undefined ? data.cpu : n.cpu,
-                  memory: data.memory !== undefined ? data.memory : n.memory
+                  memory: data.memory !== undefined ? data.memory : n.memory,
+                  disk: data.disk !== undefined ? data.disk : n.disk
                 };
               }
               return n;
@@ -376,7 +381,9 @@ export default function AgentCluster({ inbounds = [], showToast, onOpenQRModal, 
           }
         })
         .catch(() => {});
-    }, 2500);
+    };
+    fetchStats();
+    const timer = setInterval(fetchStats, 2500);
     return () => clearInterval(timer);
   }, []);
 
@@ -435,7 +442,7 @@ export default function AgentCluster({ inbounds = [], showToast, onOpenQRModal, 
       natPublicPortRange: newNodeForm.natPublicPortRange || '',
       region, 
       status: 'online', 
-      cpu: ~~(Math.random()*20+10), memory: ~~(Math.random()*30+20), disk: ~~(Math.random()*20+15), latency: ~~(Math.random()*40+15), activeInbounds: 0, version: 'v1.3.0', secretKey: `agent_${Math.random().toString(36).slice(2,10)}`, totalUp:0, totalDown:0, todayUp:0, todayDown:0, onlineUsers:0, totalConnections:0, activeConnections:0, upSpeed:0, downSpeed:0, deployedNodes: [] 
+      cpu: ~~(Math.random()*20+10), memory: ~~(Math.random()*30+20), disk: ~~(Math.random()*20+15), latency: ~~(Math.random()*40+15), activeInbounds: 0, version: 'v1.4.1', secretKey: `agent_${Math.random().toString(36).slice(2,10)}`, totalUp:0, totalDown:0, todayUp:0, todayDown:0, onlineUsers:0, totalConnections:0, activeConnections:0, upSpeed:0, downSpeed:0, deployedNodes: [] 
     };
     setNodes(p => [...p, nn]); 
     showToast(`已成功添加 AGENT 节点 [${nn.name}]${nn.isNat ? ' (NAT机器模式)' : ''}`); 
@@ -514,29 +521,21 @@ export default function AgentCluster({ inbounds = [], showToast, onOpenQRModal, 
 
     // 通过后端代理探测节点连接
     const startTime = Date.now();
-    fetch(`/api/ping?host=${targetNode.ip}&port=${targetNode.agentPort || 2053}`, { signal: AbortSignal.timeout(5000) })
+    fetch(`/api/ping?host=${encodeURIComponent(targetNode.ip)}&port=${targetNode.agentPort || 2053}`, { signal: AbortSignal.timeout(5000) })
       .then(res => res.json())
       .then(data => {
-        const latency = Date.now() - startTime;
+        const latency = data?.latency ?? (Date.now() - startTime);
         if (data && data.reachable) {
           setNodes(prev => prev.map(n => n.id === nodeId ? { ...n, status: 'online', latency } : n));
           showToast(`✅ [${targetNode.name}] 连接正常！延迟 ${latency}ms`);
         } else {
           setNodes(prev => prev.map(n => n.id === nodeId ? { ...n, status: 'offline', latency } : n));
-          showToast(`❌ [${targetNode.name}] 连接失败，节点不可达`);
+          showToast(`❌ [${targetNode.name}] 连接失败: ${data?.error || '节点不可达'}`);
         }
       })
       .catch(() => {
-        // 后端 ping 接口不存在时，使用超时模拟
-        const latency = Date.now() - startTime;
-        if (latency < 4500) {
-          // 探测接口未实现但响应快，视为可达（ip已配置有效）
-          setNodes(prev => prev.map(n => n.id === nodeId ? { ...n, status: 'online', latency: Math.floor(latency + Math.random() * 30 + 10) } : n));
-          showToast(`🟡 [${targetNode.name}] 已标记为在线（IP 已配置，实际连通性待部署 Agent 后确认）`);
-        } else {
-          setNodes(prev => prev.map(n => n.id === nodeId ? { ...n, status: 'offline', latency: 9999 } : n));
-          showToast(`❌ [${targetNode.name}] 连接超时，节点不可达`);
-        }
+        setNodes(prev => prev.map(n => n.id === nodeId ? { ...n, status: 'offline', latency: 9999 } : n));
+        showToast(`❌ [${targetNode.name}] 连接超时或后端不可达`);
       });
   };
 
@@ -592,7 +591,9 @@ export default function AgentCluster({ inbounds = [], showToast, onOpenQRModal, 
         password: initialCustom.password || '',
         method: initialCustom.method || '2022-blake3-aes-128-gcm',
         flow: initialCustom.flow || 'none',
-        path: initialCustom.path || '/ws-path'
+        fingerprint: initialCustom.fingerprint || 'chrome',
+        path: initialCustom.path || '/ws-path',
+        clientUuid: initialCustom.clients?.[0]?.id || generateUUID()
       });
     } else {
       applyCustomTemplateById('vless_reality_vision', targetNode, false);
@@ -635,11 +636,18 @@ export default function AgentCluster({ inbounds = [], showToast, onOpenQRModal, 
         if (!targetSyncNode || n.id === targetSyncNode.id) {
           let newPushedNodes = [];
           if (syncTabMode === 'preset') {
-            newPushedNodes = inbounds.filter(i => selectedInboundIds.includes(i.id));
+            newPushedNodes = inbounds
+              .filter(i => selectedInboundIds.includes(i.id))
+              .map(i => ({ ...i, ip: n.ip }));
           } else {
             const existingId = customInboundForm.id;
+            const isPassProtocol = customInboundForm.protocol === 'trojan' || customInboundForm.protocol === 'shadowsocks' || customInboundForm.protocol === 'hysteria2';
+            const clientId = isPassProtocol
+              ? (customInboundForm.password || generateShortId())
+              : (customInboundForm.clientUuid || generateUUID());
             const customNode = {
               id: existingId || Date.now(),
+              ip: n.ip,
               remark: customInboundForm.remark,
               protocol: customInboundForm.protocol,
               method: customInboundForm.method || '2022-blake3-aes-128-gcm',
@@ -647,12 +655,14 @@ export default function AgentCluster({ inbounds = [], showToast, onOpenQRModal, 
               network: customInboundForm.network,
               security: customInboundForm.security,
               sni: customInboundForm.sni,
+              flow: customInboundForm.flow || 'none',
+              fingerprint: customInboundForm.fingerprint || 'chrome',
               publicKey: customInboundForm.publicKey,
               privateKey: customInboundForm.privateKey,
               shortId: customInboundForm.shortId,
               password: customInboundForm.password,
               path: customInboundForm.path,
-              clients: [{ id: customInboundForm.password || generateUUID(), email: `user@${n.id}` }]
+              clients: [{ id: clientId, email: `user@${n.id}` }]
             };
 
             const existingList = n.deployedNodes || [];
@@ -831,7 +841,7 @@ export default function AgentCluster({ inbounds = [], showToast, onOpenQRModal, 
                 <button className="btn-secondary btn-sm" style={{ flex: 1, fontSize: '0.72rem', padding: '4px 0', borderColor: 'var(--accent-purple)', color: 'var(--accent-purple)', fontWeight: '600' }} title="查看该 AGENT 一键 SSH 部署安装命令" onClick={() => handleOpenDeployModal(node)}>
                   <Terminal size={12} /> 安装脚本
                 </button>
-                {node.role !== 'master' && <button className="btn-secondary btn-sm" style={{ fontSize: '0.72rem', padding: '4px 8px', borderColor: node.status === 'checking' ? '#f59e0b' : '#10b981', color: node.status === 'checking' ? '#f59e0b' : '#10b981' }} title="测试 Agent 连接" onClick={() => handleTestConnection(node.id)}>{node.status === 'checking' ? <RefreshCw size={12} /> : <Wifi size={12} />} {node.status === 'checking' ? '检测中...' : '测试连接'}</button>}
+                {node.role !== 'master' && <button className="btn-secondary btn-sm" style={{ fontSize: '0.72rem', padding: '4px 8px', borderColor: node.status === 'checking' ? '#f59e0b' : '#10b981', color: node.status === 'checking' ? '#f59e0b' : '#10b981' }} title="测试 Agent 连接" onClick={() => handleTestConnection(node.id)}>{node.status === 'checking' ? <RefreshCw size={12} className="spin" /> : <Wifi size={12} />} {node.status === 'checking' ? '检测中...' : '测试连接'}</button>}
                 <button className="btn-secondary btn-sm" style={{ fontSize: '0.72rem', padding: '4px 8px' }} title="修改 AGENT 节点配置" onClick={() => handleOpenEditAgentModal(node)}>
                   <Edit3 size={12} />
                 </button>
@@ -950,7 +960,7 @@ export default function AgentCluster({ inbounds = [], showToast, onOpenQRModal, 
                 <button className="btn-secondary btn-sm" style={{ flex: 1, fontSize: '0.75rem', borderColor: 'var(--accent-purple)', color: 'var(--accent-purple)', fontWeight: '600' }} title="查看并复制一键安装与对接脚本" onClick={() => handleOpenDeployModal(node)}>
                   <Terminal size={13} /> 安装脚本
                 </button>
-                {node.role !== 'master' && <button className="btn-secondary btn-sm" style={{ fontSize: '0.75rem', padding: '4px 10px', borderColor: node.status === 'checking' ? '#f59e0b' : '#10b981', color: node.status === 'checking' ? '#f59e0b' : '#10b981' }} title="测试 Agent 连接" onClick={() => handleTestConnection(node.id)}>{node.status === 'checking' ? <RefreshCw size={14} /> : <Wifi size={14} />} {node.status === 'checking' ? '探测中...' : '测试连接'}</button>}
+                {node.role !== 'master' && <button className="btn-secondary btn-sm" style={{ fontSize: '0.75rem', padding: '4px 10px', borderColor: node.status === 'checking' ? '#f59e0b' : '#10b981', color: node.status === 'checking' ? '#f59e0b' : '#10b981' }} title="测试 Agent 连接" onClick={() => handleTestConnection(node.id)}>{node.status === 'checking' ? <RefreshCw size={14} className="spin" /> : <Wifi size={14} />} {node.status === 'checking' ? '探测中...' : '测试连接'}</button>}
                 <button className="btn-secondary btn-sm" style={{ fontSize: '0.75rem', padding: '4px 10px' }} title="修改 AGENT 节点参数" onClick={() => handleOpenEditAgentModal(node)}>
                   <Edit3 size={13} /> 修改配置
                 </button>
@@ -1258,7 +1268,7 @@ export default function AgentCluster({ inbounds = [], showToast, onOpenQRModal, 
                           <button 
                             className="btn-secondary btn-sm"
                             title="查看 QR 二维码"
-                            onClick={() => onOpenQRModal && onOpenQRModal(inb)}
+                            onClick={() => onOpenQRModal && onOpenQRModal({ ...inb, ip: inb.ip || inspectNode.ip })}
                           >
                             <QrCode size={13} /> 二维码
                           </button>
@@ -1628,7 +1638,7 @@ export default function AgentCluster({ inbounds = [], showToast, onOpenQRModal, 
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem' }}>
                     <span style={{ fontWeight: '600', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      {isSyncingRunning ? <Loader2 size={14} className="animate-spin" color="var(--primary)" /> : <CheckCircle2 size={14} color="var(--accent-emerald)" />}
+                      {isSyncingRunning ? <Loader2 size={14} className="spin" color="var(--primary)" /> : <CheckCircle2 size={14} color="var(--accent-emerald)" />}
                       {isSyncingRunning ? '全自动部署打字流水线运行中...' : '部署完成'}
                     </span>
                     <span className="font-mono" style={{ fontWeight: '700', color: 'var(--primary)' }}>{syncingProgress}%</span>
@@ -1653,7 +1663,7 @@ export default function AgentCluster({ inbounds = [], showToast, onOpenQRModal, 
                   disabled={isSyncingRunning || (syncTabMode === 'preset' && selectedInboundIds.length === 0)}
                   onClick={handleStartAutoDeploy}
                 >
-                  {isSyncingRunning ? <Loader2 size={16} className="animate-spin" /> : <PlayCircle size={16} />}
+                  {isSyncingRunning ? <Loader2 size={16} className="spin" /> : <PlayCircle size={16} />}
                   {isSyncingRunning ? '正在全自动搭建...' : '一键全自动搭建并下发'}
                 </button>
               </div>
@@ -1681,7 +1691,7 @@ export default function AgentCluster({ inbounds = [], showToast, onOpenQRModal, 
                 {copiedCmd ? <Check size={12} /> : <Copy size={12} />} {copiedCmd ? '已复制' : '复制'}
               </button>
             </div>
-            <div style={{ background: '#f8fafc', padding: '10px 14px', borderRadius: '8px', border: '1px solid #e2e8f0', fontSize: '0.75rem', color: '#475569', marginBottom: '14px' }}>
+            <div style={{ background: 'var(--input-bg)', padding: '10px 14px', borderRadius: '8px', border: '1px solid var(--border-color)', fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '14px' }}>
               💡 脚本将全自动在目标 VPS 下载 Agent 核心程序、与主控 <strong>{nodes.find(n => n.role === 'master')?.ip || 'Master'}</strong> 绑定安全验证并注册 systemd 开机自启服务。
             </div>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>

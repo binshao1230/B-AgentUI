@@ -14,7 +14,7 @@ ChartJS.register(
   CategoryScale, LinearScale, PointElement, LineElement, Title, Tooltip, Legend, Filler
 );
 
-export default function Dashboard({ inbounds, onOpenAddModal, onRestartCore, showToast }) {
+export default function Dashboard({ inbounds, onOpenAddModal, onRestartCore, showToast, theme = 'dark' }) {
   // Real-time dynamic system state
   const [sysInfo, setSysInfo] = useState({
     cpu: 0,
@@ -37,37 +37,40 @@ export default function Dashboard({ inbounds, onOpenAddModal, onRestartCore, sho
   const totalTraffic = totalUp + totalDown;
   const activeInbounds = inbounds.filter(i => i.enable).length;
 
-  // 请求后端真实实时监控数据与系统占用（若无活动连接或无数据流，保持准确为 0）
-  useEffect(() => {
-    const interval = setInterval(() => {
-      fetch('/api/stats')
-        .then(res => res.json())
-        .then(data => {
-          if (data) {
-            setSysInfo(prev => ({
-              ...prev,
-              cpu: data.cpu !== undefined ? data.cpu : prev.cpu,
-              memory: data.memory !== undefined ? data.memory : prev.memory,
-              disk: data.disk !== undefined ? data.disk : prev.disk,
-              uptime: data.uptime || prev.uptime,
-              xrayVersion: data.xrayVersion || prev.xrayVersion
-            }));
-            const newUp = parseFloat(data.upSpeedMB || 0);
-            const newDown = parseFloat(data.downSpeedMB || 0);
-            setSpeedData(prev => ({
-              labels: [...prev.labels.slice(1), '0s'],
-              upSpeed: [...prev.upSpeed.slice(1), newUp],
-              downSpeed: [...prev.downSpeed.slice(1), newDown]
-            }));
-          }
-        })
-        .catch(() => {
-          // 接口异常或未启动后端时保持平稳不跳变
-        });
-    }, 2500);
+  const fetchStats = React.useCallback((notify = false) => {
+    fetch('/api/stats')
+      .then(res => res.json())
+      .then(data => {
+        if (data) {
+          setSysInfo(prev => ({
+            ...prev,
+            cpu: data.cpu !== undefined ? data.cpu : prev.cpu,
+            memory: data.memory !== undefined ? data.memory : prev.memory,
+            disk: data.disk !== undefined ? data.disk : prev.disk,
+            uptime: data.uptime || prev.uptime,
+            xrayVersion: data.xrayVersion || prev.xrayVersion
+          }));
+          const newUp = parseFloat(data.upSpeedMB || 0);
+          const newDown = parseFloat(data.downSpeedMB || 0);
+          setSpeedData(prev => ({
+            labels: [...prev.labels.slice(1), '0s'],
+            upSpeed: [...prev.upSpeed.slice(1), newUp],
+            downSpeed: [...prev.downSpeed.slice(1), newDown]
+          }));
+          if (notify) showToast('已刷新实时系统负载与网速采集模块');
+        }
+      })
+      .catch(() => {
+        if (notify) showToast('暂未连接到后端监控服务');
+      });
+  }, [showToast]);
 
+  // 请求后端真实实时监控数据与系统占用
+  useEffect(() => {
+    fetchStats(false);
+    const interval = setInterval(() => fetchStats(false), 2500);
     return () => clearInterval(interval);
-  }, []);
+  }, [fetchStats]);
 
   const chartData = {
     labels: speedData.labels,
@@ -95,13 +98,17 @@ export default function Dashboard({ inbounds, onOpenAddModal, onRestartCore, sho
     ]
   };
 
+  const isDarkTheme = theme === 'dark';
+  const chartTextColor = isDarkTheme ? '#cbd5e1' : '#334155';
+  const chartGridColor = isDarkTheme ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.06)';
+
   const chartOptions = {
     responsive: true,
     maintainAspectRatio: false,
     plugins: {
       legend: {
         position: 'top',
-        labels: { color: '#334155', font: { family: 'Inter', size: 12 } }
+        labels: { color: chartTextColor, font: { family: 'Inter', size: 12 } }
       },
       tooltip: {
         mode: 'index',
@@ -115,12 +122,12 @@ export default function Dashboard({ inbounds, onOpenAddModal, onRestartCore, sho
     },
     scales: {
       x: {
-        grid: { color: 'rgba(0, 0, 0, 0.06)' },
-        ticks: { color: '#475569' }
+        grid: { color: chartGridColor },
+        ticks: { color: chartTextColor }
       },
       y: {
-        grid: { color: 'rgba(0, 0, 0, 0.06)' },
-        ticks: { color: '#475569' }
+        grid: { color: chartGridColor },
+        ticks: { color: chartTextColor }
       }
     }
   };
@@ -217,7 +224,7 @@ export default function Dashboard({ inbounds, onOpenAddModal, onRestartCore, sho
               </h3>
               <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '2px' }}>每 2.5 秒秒级采集网络吞吐量</p>
             </div>
-            <button className="btn-secondary btn-sm" onClick={() => showToast('已刷新网速采集模块')}>
+            <button className="btn-secondary btn-sm" onClick={() => fetchStats(true)}>
               <RefreshCw size={14} /> 刷新
             </button>
           </div>

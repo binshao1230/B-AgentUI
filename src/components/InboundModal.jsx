@@ -152,9 +152,11 @@ export default function InboundModal({ isOpen, onClose, onSave, editingInbound }
   };
 
   useEffect(() => {
+    setTemplateLoadedMsg(null);
     if (editingInbound) {
+      setSelectedTemplateId('');
       setFormData({
-        id: editingInbound.id,
+        id: editingInbound.isClone ? null : editingInbound.id,
         remark: editingInbound.remark || '',
         protocol: editingInbound.protocol || 'vless',
         port: editingInbound.port || 443,
@@ -166,12 +168,12 @@ export default function InboundModal({ isOpen, onClose, onSave, editingInbound }
         shortId: editingInbound.shortId || '',
         fingerprint: editingInbound.fingerprint || 'chrome',
         flow: editingInbound.flow || 'none',
-        path: editingInbound.path || '/ws-path',
+        path: editingInbound.path || editingInbound.serviceName || '/ws-path',
         password: editingInbound.password || '',
         method: editingInbound.method || '2022-blake3-aes-128-gcm',
         totalLimitGB: editingInbound.totalLimit ? Math.round(editingInbound.totalLimit / (1024 * 1024 * 1024)) : 0,
         clientEmail: editingInbound.clients?.[0]?.email || 'user@3xui.lite',
-        clientUuid: editingInbound.clients?.[0]?.id || generateUUID()
+        clientUuid: editingInbound.isClone ? generateUUID() : (editingInbound.clients?.[0]?.id || generateUUID())
       });
     } else {
       // 默认使用 3X-UI 官方 VLESS-REALITY 模板初始化
@@ -180,6 +182,8 @@ export default function InboundModal({ isOpen, onClose, onSave, editingInbound }
   }, [editingInbound, isOpen]);
 
   if (!isOpen) return null;
+
+  const isEditingExisting = Boolean(editingInbound && !editingInbound.isClone);
 
   const handleGenerateRealityKeys = () => {
     const { publicKey, privateKey } = generateRealityKeyPair();
@@ -197,13 +201,16 @@ export default function InboundModal({ isOpen, onClose, onSave, editingInbound }
 
   const handleSubmit = (e) => {
     e.preventDefault();
-    
+    const parsedPort = parseInt(formData.port, 10);
+    const validPort = Number.isFinite(parsedPort) ? Math.min(65535, Math.max(1, parsedPort)) : 443;
+    const validLimitGB = Math.max(0, Number(formData.totalLimitGB) || 0);
+
     // 构造 Xray 标准节点对象
     const inboundData = {
-      id: editingInbound?.id || Date.now(),
+      id: isEditingExisting ? editingInbound.id : Date.now(),
       remark: formData.remark,
       protocol: formData.protocol,
-      port: parseInt(formData.port, 10),
+      port: validPort,
       network: formData.network,
       security: formData.security,
       sni: formData.sni,
@@ -213,12 +220,13 @@ export default function InboundModal({ isOpen, onClose, onSave, editingInbound }
       fingerprint: formData.fingerprint,
       flow: formData.flow,
       path: formData.path,
+      ...(formData.network === 'grpc' ? { serviceName: String(formData.path || 'grpc').replace(/^\//, '') } : {}),
       password: formData.password,
       method: formData.method,
-      totalLimit: formData.totalLimitGB > 0 ? formData.totalLimitGB * 1024 * 1024 * 1024 : 0,
-      enable: editingInbound ? editingInbound.enable : true,
-      up: editingInbound ? editingInbound.up : 0,
-      down: editingInbound ? editingInbound.down : 0,
+      totalLimit: validLimitGB > 0 ? validLimitGB * 1024 * 1024 * 1024 : 0,
+      enable: isEditingExisting ? editingInbound.enable : true,
+      up: isEditingExisting ? editingInbound.up : 0,
+      down: isEditingExisting ? editingInbound.down : 0,
       clients: [
         {
           id: (formData.protocol === 'trojan' || formData.protocol === 'shadowsocks' || formData.protocol === 'hysteria2') ? formData.password : formData.clientUuid,
@@ -238,7 +246,7 @@ export default function InboundModal({ isOpen, onClose, onSave, editingInbound }
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', paddingBottom: '12px', borderBottom: '1px solid var(--border-color)' }}>
           <h3 style={{ fontSize: '1.15rem', fontWeight: '700', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '8px' }}>
             <Sparkles size={20} color="var(--primary)" />
-            {editingInbound ? `修改 Xray 入站节点 [${editingInbound.remark}]` : '创建 Xray 入站节点配置 (参考 3X-UI 标准模板)'}
+            {isEditingExisting ? `修改 Xray 入站节点 [${editingInbound.remark}]` : '创建 Xray 入站节点配置 (参考 3X-UI 标准模板)'}
           </h3>
           <button onClick={onClose} style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '1.1rem' }}>
             <X size={20} />
@@ -434,11 +442,19 @@ export default function InboundModal({ isOpen, onClose, onSave, editingInbound }
             </div>
           )}
 
-          {/* WS Path */}
-          {formData.network === 'ws' && (
+          {/* WS Path / gRPC ServiceName */}
+          {(formData.network === 'ws' || formData.network === 'grpc') && (
             <div>
-              <label className="form-label">WebSocket 路径 (WS Path)</label>
-              <input type="text" className="form-input font-mono" value={formData.path} onChange={e => setFormData({ ...formData, path: e.target.value })} placeholder="/ws-path" />
+              <label className="form-label">
+                {formData.network === 'ws' ? 'WebSocket 路径 (WS Path)' : 'gRPC 服务名 (Service Name)'}
+              </label>
+              <input
+                type="text"
+                className="form-input font-mono"
+                value={formData.path}
+                onChange={e => setFormData({ ...formData, path: e.target.value })}
+                placeholder={formData.network === 'ws' ? '/ws-path' : 'grpc-service'}
+              />
             </div>
           )}
 
@@ -446,7 +462,7 @@ export default function InboundModal({ isOpen, onClose, onSave, editingInbound }
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px' }}>
             <div>
               <label className="form-label">配额上限 (GB, 0 表示无限制)</label>
-              <input type="number" className="form-input font-mono" value={formData.totalLimitGB} onChange={e => setFormData({ ...formData, totalLimitGB: parseInt(e.target.value, 10) || 0 })} />
+              <input type="number" className="form-input font-mono" value={formData.totalLimitGB} onChange={e => setFormData({ ...formData, totalLimitGB: Math.max(0, parseInt(e.target.value, 10) || 0) })} />
             </div>
             <div>
               <label className="form-label">客户端标识 Email</label>
@@ -460,7 +476,7 @@ export default function InboundModal({ isOpen, onClose, onSave, editingInbound }
               取消
             </button>
             <button type="submit" className="btn-primary">
-              <Check size={16} /> {editingInbound ? '保存节点修改' : '确认创建节点'}
+              <Check size={16} /> {isEditingExisting ? '保存节点修改' : '确认创建节点'}
             </button>
           </div>
 

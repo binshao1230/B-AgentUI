@@ -3,10 +3,11 @@
   "domain": "txmg.28900000.top",
   "email": "315062648@qq.com",
   "issuer": "Let's Encrypt Authority X3 (ECC-256)",
-  "issuedAt": "2026-07-23T12:19:38.048Z",
-  "expiresAt": "2026-10-21T12:19:38.048Z",
+  "issuedAt": "2026-12-03T13:52:50.668Z",
+  "expiresAt": "2027-03-03T13:52:50.668Z",
   "daysRemaining": 90,
   "certPath": "I:\\google\\certs\\txmg.28900000.top.fullchain.pem",
   "keyPath": "I:\\google\\certs\\txmg.28900000.top.privkey.pem",
-  "autoRenew": true
+  "autoRenew": true,
+  "httpsHotReloaded": true
 }

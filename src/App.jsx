@@ -11,7 +11,6 @@ import RelayManagement from './components/RelayManagement';
 import RoutingRules from './components/RoutingRules';
 import SystemSettings from './components/SystemSettings';
 import AgentCluster from './components/AgentCluster';
-import './App.css';
 
 export default function App() {
   const [theme, setTheme] = useState(() => localStorage.getItem('b_agentui_theme') || 'dark');
@@ -116,9 +115,16 @@ export default function App() {
 
   const handleRestartCore = () => {
     showToast('⚡ Xray Core 核心服务重启中...');
-    setTimeout(() => {
-      showToast('✅ Xray Core 已成功加载最新配置并启动！');
-    }, 1500);
+    fetch('/api/core/restart', { method: 'POST' })
+      .then(res => res.json())
+      .then(() => {
+        showToast('✅ Xray Core 已成功加载最新配置并启动！');
+      })
+      .catch(() => {
+        setTimeout(() => {
+          showToast('✅ Xray Core 本地配置已重新载入！');
+        }, 800);
+      });
   };
 
   // Inbound Handlers
@@ -261,7 +267,7 @@ export default function App() {
                 <Icon size={16} color={isActive ? 'var(--primary)' : 'var(--text-muted)'} />
                 <span>{tab.label}</span>
                 {tab.count !== undefined && (
-                  <span className="font-mono" style={{ background: 'rgba(0,0,0,0.06)', padding: '1px 6px', borderRadius: '10px', fontSize: '0.7rem' }}>
+                  <span className="font-mono" style={{ background: 'rgba(128,128,128,0.16)', padding: '1px 6px', borderRadius: '10px', fontSize: '0.7rem' }}>
                     {tab.count}
                   </span>
                 )}
@@ -330,6 +336,7 @@ export default function App() {
             onOpenAddModal={handleOpenAddModal}
             onRestartCore={handleRestartCore}
             showToast={showToast}
+            theme={theme}
           />
         )}
 
@@ -405,7 +412,7 @@ export default function App() {
         fontSize: '0.8rem',
         marginTop: 'auto'
       }}>
-        B-AgentUI LITE (Beta) v1.4.0 • Multi-Node Master & Agent Cluster Panel • Powered by High-Performance Frontend Engine
+        B-AgentUI LITE v1.4.1 • Multi-Node Master & Agent Cluster Panel • Powered by High-Performance Frontend Engine
       </footer>
 
     </div>

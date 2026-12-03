@@ -62,6 +62,7 @@ export default function InboundList({
               placeholder="搜索节点名称 / 端口 / 协议..." 
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
+              style={{ paddingLeft: '36px' }}
               />
           </div>
 
@@ -236,7 +237,10 @@ export default function InboundList({
                     onClick={() => {
                       const clonedInbound = {
                         ...inbound,
-                        id: Date.now(), // triggers new creation mode with copied parameters
+                        isClone: true,
+                        up: 0,
+                        down: 0,
+                        enable: true,
                         remark: `${inbound.remark}-Copy`,
                         port: Math.floor(Math.random() * 30000) + 10000
                       };

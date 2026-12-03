@@ -3,7 +3,7 @@ import {
   ArrowRightLeft, Plus, Search, RefreshCw, Power, Edit3, Trash2, 
   Server, Network, Zap, QrCode, MapPin, Link2
 } from 'lucide-react';
-import { formatBytes } from '../utils/xrayHelper';
+import { formatBytes, generateUUID } from '../utils/xrayHelper';
 
 const getInitialMasterIp = () => {
   const host = window.location.hostname;
@@ -13,13 +13,40 @@ const getInitialMasterIp = () => {
   return '127.0.0.1';
 };
 
+const CUSTOM_AGENT_OPTION = {
+  id: '__custom__',
+  name: '🌐 自定义服务器 IP...',
+  ip: '',
+  role: 'custom',
+  isNat: false,
+  region: '自定义'
+};
+
 const PRESET_AGENTS = [
   { id: 'master', name: 'Master 主控本节点', ip: getInitialMasterIp(), role: 'master', isNat: false, region: '🖥️ 本地主控' },
-  { id: '__custom__', name: '🌐 自定义服务器 IP...', ip: '', role: 'custom', isNat: false, region: '自定义' },
+  CUSTOM_AGENT_OPTION,
 ];
 
-export default function RelayManagement({ showToast, onOpenQRModal, agents = PRESET_AGENTS, onRelaysChange }) {
-  const activeAgents = agents && agents.length > 0 ? agents : PRESET_AGENTS;
+function getClusterAgents(propAgents) {
+  let list = [];
+  if (Array.isArray(propAgents) && propAgents.length > 0) {
+    list = propAgents;
+  } else {
+    try {
+      const saved = localStorage.getItem('b_agentui_nodes');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) list = parsed;
+      }
+    } catch { /* ignore */ }
+  }
+  if (list.length === 0) return PRESET_AGENTS;
+  const hasCustom = list.some(a => a.id === '__custom__');
+  return hasCustom ? list : [...list, CUSTOM_AGENT_OPTION];
+}
+
+export default function RelayManagement({ showToast, onOpenQRModal, agents, onRelaysChange }) {
+  const activeAgents = getClusterAgents(agents);
 
   // 从 localStorage 加载已保存的中转规则
   const loadSavedRelays = () => {
@@ -79,17 +106,24 @@ export default function RelayManagement({ showToast, onOpenQRModal, agents = PRE
   };
 
   const handleTestLatency = (id) => {
-    showToast('正在发起链式三跳 ICMP/TCP 链路测速...');
+    const target = relays.find(r => r.id === id);
+    showToast('正在发起链路 ICMP/TCP 测速...');
     setTimeout(() => {
       const h1 = Math.floor(Math.random() * 15) + 8;
       const h2 = Math.floor(Math.random() * 20) + 15;
+      const isChained = target?.mode === 'chained';
+      const total = isChained ? h1 + h2 : h1;
       setRelays(prev => prev.map(r => r.id === id ? { 
         ...r, 
         hop1Latency: h1, 
         hop2Latency: r.mode === 'chained' ? h2 : 0, 
         latency: r.mode === 'chained' ? h1 + h2 : h1 
       } : r));
-      showToast(`链式链路测速完成！总延迟: ${h1 + h2} ms (第1跳:${h1}ms, 第2跳:${h2}ms)`);
+      showToast(
+        isChained
+          ? `链式链路测速完成！总延迟: ${total} ms (第1跳:${h1}ms, 第2跳:${h2}ms)`
+          : `直连链路测速完成！总延迟: ${total} ms`
+      );
     }, 800);
   };
 
@@ -154,17 +188,18 @@ export default function RelayManagement({ showToast, onOpenQRModal, agents = PRE
 
   const handleOpenAddModal = () => {
     setEditingRelay(null);
-    const defaultEntrance = activeAgents[1] || activeAgents[0] || PRESET_AGENTS[1];
-    const defaultRelay = activeAgents[2] || activeAgents[0] || PRESET_AGENTS[2];
+    const nonCustom = activeAgents.filter(a => a.id !== '__custom__');
+    const defaultEntrance = nonCustom.find(a => a.role === 'entrance') || nonCustom[0] || CUSTOM_AGENT_OPTION;
+    const defaultRelay = nonCustom.find(a => a.role === 'egress' && a.id !== defaultEntrance.id) || CUSTOM_AGENT_OPTION;
     setFormData({
-      name: '广州移动 NAT ➔ 上海电信 ➔ 美国洛杉矶链式中转',
+      name: `${defaultEntrance.name} ➔ ${defaultRelay.id !== '__custom__' ? defaultRelay.name : '落地节点'} 链式中转`,
       mode: 'chained',
       entranceNodeId: defaultEntrance.id,
       entranceNodeName: defaultEntrance.name,
-      entranceIp: defaultEntrance.ip,
-      entrancePort: 30012,
-      isNatEntrance: true,
-      natRange: '30000-30020',
+      entranceIp: defaultEntrance.ip || '',
+      entrancePort: defaultEntrance.isNat ? 30012 : 10080,
+      isNatEntrance: !!defaultEntrance.isNat,
+      natRange: defaultEntrance.natPublicPortRange || '',
       relayNodeId: defaultRelay.id,
       relayNodeName: defaultRelay.name,
       relayIp: defaultRelay.ip || '',
@@ -217,6 +252,7 @@ export default function RelayManagement({ showToast, onOpenQRModal, agents = PRE
     } else {
       const newRule = {
         id: Date.now(),
+        uuid: generateUUID(),
         ...formData,
         status: 'active',
         hop1Latency: h1,
@@ -498,9 +534,9 @@ export default function RelayManagement({ showToast, onOpenQRModal, agents = PRE
                   protocol: 'vless', 
                   port: relay.entrancePort || 30008, 
                   network: 'tcp',
-                  security: 'reality',
-                  sni: 'dl.google.com',
-                  address: relay.entranceIp 
+                  security: 'none',
+                  address: relay.entranceIp || relay.targetIp,
+                  clients: [{ id: relay.uuid || String(relay.id) }]
                 })} 
                 title="查看该链式/直连中转节点专属订阅与链接"
               >
@@ -592,7 +628,7 @@ export default function RelayManagement({ showToast, onOpenQRModal, agents = PRE
                   value={formData.entranceNodeId}
                   onChange={e => handleSelectEntranceNode(e.target.value)}
                 >
-                  {PRESET_AGENTS.map(agent => (
+                  {activeAgents.map(agent => (
                     <option key={agent.id} value={agent.id}>
                       {agent.name} {agent.ip ? `(${agent.ip})` : ''} {agent.isNat ? '[NAT机器]' : ''}
                     </option>
@@ -646,7 +682,7 @@ export default function RelayManagement({ showToast, onOpenQRModal, agents = PRE
                     value={formData.relayNodeId}
                     onChange={e => handleSelectRelayNode(e.target.value)}
                   >
-                    {PRESET_AGENTS.map(agent => (
+                    {activeAgents.map(agent => (
                       <option key={agent.id} value={agent.id}>
                         {agent.name} {agent.ip ? `(${agent.ip})` : ''}
                       </option>
